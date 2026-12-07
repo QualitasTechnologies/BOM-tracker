@@ -3394,6 +3394,13 @@ exports.onBOMUpdate = onDocumentWritten(
   },
   async (event) => {
     const projectId = event.params.projectId;
+    // Per-change emails are disabled: BOM updates are only reported in the
+    // weekly digest (sendWeeklyBOMDigest, Mondays 09:00 IST). Remove this
+    // early return to re-enable immediate notifications.
+    logger.info('Per-change BOM notifications disabled; weekly digest only', { projectId });
+    return;
+
+    // eslint-disable-next-line no-unreachable
     const beforeData = event.data?.before?.data();
     const afterData = event.data?.after?.data();
 
