@@ -31,7 +31,7 @@ function createLegacySpecSearch({db, fetch: fetchImpl = globalThis.fetch, getSer
         const control = await transaction.get(controlRef), owner = await transaction.get(ownerRef), bom = await transaction.get(bomRef);
         const data = control.exists ? control.data() : null;
         const mode = data && Object.hasOwn(data, 'mode') ? data.mode : 'coexist';
-        if (mode !== 'coexist' || !materialWritesAllowed(owner, 'legacy')) throw fault('material_read_only', 503);
+        if (mode !== 'coexist' || data?.standaloneBomReadOnly === true || !materialWritesAllowed(owner, 'legacy')) throw fault('material_read_only', 503);
         if (!bom.exists) throw fault('bom_not_found', 404);
         const current = bom.data();
         return {bom: current, target: targetOf(current, bomItemId)};

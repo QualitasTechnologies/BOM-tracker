@@ -16,5 +16,7 @@ test('Storage admission stays within the two-document Firestore access budget',(
  const rules=fs.readFileSync(path.join(__dirname,'..','storage.rules'),'utf8');
  // Each native staging path already reads its private intent and project.
  // A third runtime-control document is rejected by production Storage Rules.
- assert.doesNotMatch(rules,/firestore\.(?:get|exists)\([^\n]*pulseRuntimeControl/);
+ for (const match of rules.matchAll(/allow create: if ([\s\S]*?);/g)) {
+   assert.doesNotMatch(match[1], /bomClientCanWrite|pulseRuntimeControl/);
+ }
 });

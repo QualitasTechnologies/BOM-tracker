@@ -62,3 +62,16 @@ for (const [beforeDocument, afterDocument] of [[null, 'manual-new'], ['manual-ol
     const item = f.docs.get('projects/P/bom/data').categories[0].items[0]; assert.equal(item.specificationUrl, undefined); assert.equal(item.linkedSpecDocumentId, afterDocument); assert.equal(item.quantity, 9);
   });
 }
+
+test('standalone read-only rejects a legacy search before dispatch and blocks a late result', async () => {
+  const control = { mode: 'coexist', standaloneBomReadOnly: true };
+  const before = setup();
+  before.docs.set('pulseRuntimeControl/cutover', control);
+  assert.equal((await before.call()).status, 503);
+  assert.equal(before.calls.length, 0);
+
+  const during = setup(f => f.docs.set('pulseRuntimeControl/cutover', control));
+  assert.equal((await during.call()).status, 503);
+  assert.equal(during.calls.length, 1);
+  assert.equal(during.docs.get('projects/P/bom/data').categories[0].items[0].specificationUrl, undefined);
+});

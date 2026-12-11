@@ -8,7 +8,7 @@
  */
 
 const functions = require("firebase-functions");
-const {onRequest, onCall} = require("firebase-functions/v2/https");
+const {onRequest, onCall: firebaseOnCall, HttpsError} = require("firebase-functions/v2/https");
 const {onSchedule} = require("firebase-functions/v2/scheduler");
 const {onDocumentWritten, onDocumentCreated} = require("firebase-functions/v2/firestore");
 const logger = require("firebase-functions/logger");
@@ -63,6 +63,16 @@ const fetch = globalThis.fetch;
 // Initialize Firebase Admin SDK
 if (!admin.apps.length) {
   admin.initializeApp();
+}
+
+const { guardBomCallableWrite, guardBomHttpWrite } = require('./standaloneBomWriteBoundary.cjs');
+
+function onCall(options, handler, readOperations) {
+  const callback = typeof options === 'function' ? options : handler;
+  const guarded = readOperations
+    ? guardBomCallableWrite({ db: admin.firestore(), ErrorType: HttpsError, handler: callback, readOperations })
+    : callback;
+  return typeof options === 'function' ? firebaseOnCall(guarded) : firebaseOnCall(options, guarded);
 }
 
 // Define secrets
@@ -358,7 +368,7 @@ exports.bootstrapAdmin = onCall(async (request) => {
     logger.error('Error bootstrapping admin:', error);
     throw new Error(`Failed to bootstrap admin: ${error.message}`);
   }
-});
+}, undefined, []);
 
 // Setup new user after authentication (called from frontend)
 exports.setupNewUser = onCall(async (request) => {
@@ -551,7 +561,7 @@ exports.manageUserStatus = onCall(async (request) => {
     logger.error('Error managing user status:', error);
     throw new Error(`Failed to ${action} user: ${error.message}`);
   }
-});
+}, undefined, []);
 
 // Get all pending user requests (admin only)
 exports.getPendingUsers = onCall(async (request) => {
@@ -642,7 +652,7 @@ exports.deleteUser = onCall({ cors: true }, async (request) => {
     logger.error('Error deleting user:', error);
     throw new Error(`Failed to delete user: ${error.message}`);
   }
-});
+}, []);
 
 // Get all users with their roles (admin only)
 exports.getAllUsers = onCall(async (request) => {
@@ -942,7 +952,8 @@ exports.sendPurchaseRequest = onCall(
       throw new functions.https.HttpsError(code, result.error);
     }
     return result;
-  }
+  },
+  [],
 );
 
 // ==================== EXPENSE APPROVAL NOTIFICATIONS ====================
@@ -982,7 +993,8 @@ exports.notifyExpenseApproval = onCall(
     await resend.emails.send(mail);
     logger.info('[notifyExpenseApproval] Status sent',{mode,projectId});
     return mode==='submitted'?{success:true,sent:to.length}:{success:true};
-  }
+  },
+  [],
 );
 // ==================== PURCHASE ORDER APPROVAL NOTIFICATIONS ====================
 
@@ -1025,7 +1037,8 @@ exports.notifyPOApproval = onCall(
       return {success:true};
     }
     throw new Error('Invalid PO notification mode');
-  }
+  },
+  [],
 );
 // Extract text from PDF quotation
 // This function downloads a PDF from a URL and extracts its text content
@@ -1136,11 +1149,11 @@ exports.parseVendorQuotePDF = onRequest(
     timeoutSeconds: 180, // 3 minutes for large PDFs
     memory: '1GiB'
   },
-  async (request, response) => {
+  guardBomHttpWrite({ db: admin.firestore(), auth: admin.auth(), handler: async (request, response) => {
     // Enable CORS
     response.set('Access-Control-Allow-Origin', '*');
     response.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    response.set('Access-Control-Allow-Headers', 'Content-Type');
+    response.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
     if (request.method === 'OPTIONS') {
       response.status(204).send('');
@@ -1454,7 +1467,7 @@ JSON OUTPUT FORMAT:
         details: error.message
       });
     }
-  }
+  } })
 );
 
 /**
@@ -1466,11 +1479,11 @@ exports.parseVendorQuoteImage = onRequest(
     secrets: [openaiApiKeySecret],
     timeoutSeconds: 120
   },
-  async (request, response) => {
+  guardBomHttpWrite({ db: admin.firestore(), auth: admin.auth(), handler: async (request, response) => {
     // Enable CORS
     response.set('Access-Control-Allow-Origin', '*');
     response.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    response.set('Access-Control-Allow-Headers', 'Content-Type');
+    response.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
     if (request.method === 'OPTIONS') {
       response.status(204).send('');
@@ -1621,7 +1634,7 @@ Return ONLY valid JSON in the same format as PDF parsing.`;
         details: error.message
       });
     }
-  }
+  } })
 );
 
 // ==================== AI COMPLIANCE CHECKER FUNCTIONS ====================
@@ -1636,11 +1649,11 @@ exports.runComplianceCheck = onRequest(
     timeoutSeconds: 300, // 5 minutes for PDF parsing
     memory: '1GiB'
   },
-  async (request, response) => {
+  guardBomHttpWrite({ db: admin.firestore(), auth: admin.auth(), handler: async (request, response) => {
     // Enable CORS
     response.set('Access-Control-Allow-Origin', '*');
     response.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    response.set('Access-Control-Allow-Headers', 'Content-Type');
+    response.set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
 
     if (request.method === 'OPTIONS') {
       response.status(204).send('');
@@ -2419,7 +2432,7 @@ Match the quote line items to BOM items. Flag any price or quantity mismatches.`
         details: error.message
       });
     }
-  }
+  } })
 );
 
 /**
@@ -2447,6 +2460,7 @@ exports.nativeSpecSearchOperation = onCall(
     getServerTimestamp: () => admin.firestore.FieldValue.serverTimestamp(),
     fetch: (...args) => globalThis.fetch(...args),
   }),
+  [],
 );
 // end nativeSpecSearchOperation
 
@@ -3162,7 +3176,8 @@ exports.sendBOMDigestNow = onCall(
 
       throw new Error(`${userMessage}`);
     }
-  }
+  },
+  [],
 );
 
 /**
@@ -3893,7 +3908,7 @@ exports.assignUnassignedMeeting = onCall(async (request) => {
 
   logger.info('assignUnassignedMeeting: assigned', { meetingId, projectId, by: auth.uid });
   return { success: true };
-});
+}, undefined, []);
 
 /** Discard an unassigned meeting that isn't actually project-related. Admin only. */
 exports.discardUnassignedMeeting = onCall(async (request) => {
@@ -3915,7 +3930,7 @@ exports.discardUnassignedMeeting = onCall(async (request) => {
   await admin.firestore().collection('unassignedMeetings').doc(meetingId).delete();
   logger.info('discardUnassignedMeeting: discarded', { meetingId, by: auth.uid });
   return { success: true };
-});
+}, undefined, []);
 
 /**
  * Connect the caller's own Gmail account: exchange an OAuth code for a
@@ -3957,7 +3972,8 @@ exports.connectGmailAccount = onCall(
 
     logger.info('connectGmailAccount: connected', { uid: auth.uid, email });
     return { success: true, email };
-  }
+  },
+  [],
 );
 
 /** Read back the caller's own Gmail connection state, without ever exposing the refresh token. */
@@ -4035,7 +4051,7 @@ exports.startContactDiscovery = onCall(async (request) => {
     updatedAt: admin.firestore.FieldValue.serverTimestamp(),
   });
   return { status: 'scanning' };
-});
+}, undefined, []);
 
 /** Advance every in-progress contact-discovery job by a bounded number of pages. */
 exports.processContactDiscoveryJobs = onSchedule(
@@ -4151,7 +4167,7 @@ exports.addProjectBackfillStakeholders = onCall(require('./addProjectBackfillSta
   lookbackMs: BACKFILL_LOOKBACK_MS,
   createError: (code, message) => new functions.https.HttpsError(code, message),
   logger,
-}));
+}), undefined, []);
 
 /** Advance every pending/running email backfill job by a bounded number of Gmail search results. */
 exports.processEmailBackfillJobs = onSchedule(
@@ -4237,7 +4253,7 @@ exports.deleteProjectEmail = onCall(async (request) => {
   await db.collection('projects').doc(projectId).collection('emails').doc(messageId).delete();
   logger.info('deleteProjectEmail: deleted', { projectId, messageId, by: auth.uid });
   return { success: true };
-});
+}, undefined, []);
 
 exports.deleteProjectMeeting = onCall(async (request) => {
   const { auth, data } = request;
@@ -4257,7 +4273,7 @@ exports.deleteProjectMeeting = onCall(async (request) => {
   await db.collection('projects').doc(projectId).collection('meetings').doc(meetingId).delete();
   logger.info('deleteProjectMeeting: deleted', { projectId, meetingId, by: auth.uid });
   return { success: true };
-});
+}, undefined, []);
 
 /**
  * Poll every connected Gmail account for new messages every 10 minutes.
@@ -4446,7 +4462,7 @@ exports.assignUnassignedEmail = onCall(async (request) => {
 
   logger.info('assignUnassignedEmail: assigned', { emailId, projectId, by: auth.uid });
   return { success: true };
-});
+}, undefined, []);
 
 /** Discard an unassigned email that isn't actually project-related. Admin only. */
 exports.discardUnassignedEmail = onCall(async (request) => {
@@ -4468,7 +4484,7 @@ exports.discardUnassignedEmail = onCall(async (request) => {
   await admin.firestore().collection('unassignedEmails').doc(emailId).delete();
   logger.info('discardUnassignedEmail: discarded', { emailId, by: auth.uid });
   return { success: true };
-});
+}, undefined, []);
 
 /**
  * Generate Purchase Order PDF
@@ -5101,7 +5117,7 @@ const legacyPoAccess = createLegacyPoAccess({ admin, functions });
 exports.generatePOPDF = onCall(async (request) => {
   const authorized = await legacyPoAccess.preparePreview(request);
   return generatePOPDFHandler({ data: { ...authorized, purchaseOrder: authorized.po } }, undefined, { preview: true });
-});
+}, undefined, []);
 
 function buildPOEmailData(purchaseOrder, companySettings, recipientEmail, ccEmails, pdfBuffer) {
   const poNum = purchaseOrder.poNumber || 'DRAFT';
@@ -5405,7 +5421,8 @@ exports.sendPurchaseOrder = onCall(
         `${userMessage}. ${troubleshooting || error.message}`
       );
     }
-  }
+  },
+  [],
 );
 
 // Manual PO marking is a server transaction so the protected sent fields and
@@ -5417,7 +5434,8 @@ exports.legacyMarkPurchaseOrderSent = onCall(
   createLegacyPOMarkOperation({
     db: admin.firestore(), auth: admin.auth(),
     getServerTimestamp: () => admin.firestore.FieldValue.serverTimestamp(),
-  })
+  }),
+  [],
 );
 
 const { createLegacyPOSendRecovery } = require('./legacyPOSendRecovery.cjs');
@@ -5429,7 +5447,8 @@ exports.recoverStaleLegacyPOSend = onCall(
     removeAttempt: (projectId, attemptId) => admin.firestore()
       .collection('pulseLegacyPOSendAttempts').doc(projectId).collection('attempts').doc(attemptId).delete(),
     getServerTimestamp: () => admin.firestore.FieldValue.serverTimestamp(),
-  })
+  }),
+  [],
 );
 
 exports.recoverAcceptedLegacyPOSend = onCall(
@@ -5439,7 +5458,8 @@ exports.recoverAcceptedLegacyPOSend = onCall(
     removeAttempt: (projectId, attemptId) => admin.firestore()
       .collection('pulseLegacyPOSendAttempts').doc(projectId).collection('attempts').doc(attemptId).delete(),
     getServerTimestamp: () => admin.firestore.FieldValue.serverTimestamp(),
-  })
+  }),
+  [],
 );
 
 exports.retryUncertainLegacyPOSend = onCall(
@@ -5456,7 +5476,8 @@ exports.retryUncertainLegacyPOSend = onCall(
     sendEmail: (email, options) => new Resend(getResendApiKey()).emails.send(email, options),
     getEmail: id => new Resend(getResendApiKey()).emails.get(id),
     getServerTimestamp: () => admin.firestore.FieldValue.serverTimestamp(),
-  })
+  }),
+  [],
 );
 
 // ==================== SUPPORT TICKET COMMUNICATIONS ====================
@@ -5596,7 +5617,7 @@ exports.addClientCRMContact = onCall(async (request) => {
     addedBy: auth.uid,
   });
   return { contact: newContact };
-});
+}, undefined, []);
 
 /**
  * Creates a numbered, branded support quotation PDF and records it against the
@@ -5948,7 +5969,7 @@ exports.prepareSupportQuotation = onCall(async (request) => {
   await batch.commit();
   logger.info('Support quotation prepared', { projectId, ticketId, quotationNumber, total, billingEntityId });
   return { quotation };
-});
+}, undefined, []);
 
 const getSupportFollowUpContext = async ({ auth, projectId, ticketId }) => {
   if (!auth) {
@@ -6195,6 +6216,7 @@ exports.sendSupportEngineerFollowUp = onCall(
       );
     }
   },
+  [],
 );
 
 /**
@@ -6475,6 +6497,7 @@ exports.sendSupportCommunication = onCall(
       );
     }
   },
+  [],
 );
 
 // ==================== TRANSCRIPT EXTRACTION FUNCTIONS ====================
@@ -7079,7 +7102,7 @@ exports.migrateProjectMembership = onCall(async (request) => {
     totalUsers: approvedUsers.length,
     message: `Migrated ${unmigrated.length} project(s) with ${approvedUsers.length} user(s).`,
   };
-});
+}, undefined, []);
 
 /**
  * One-time migration: move per-project stakeholders subcollection into the project document.
@@ -7163,7 +7186,7 @@ exports.migrateStakeholdersToMembers = onCall(async (request) => {
     ...results,
     message: `Processed ${results.processed} project(s), skipped ${results.skipped} with no stakeholders. Errors: ${results.errors.length}`,
   };
-});
+}, undefined, []);
 
 // Pulse project review: authenticate the caller and recheck the mapped Firebase user.
 const { createProjectReviewHandler } = require('./projectReview.cjs');
@@ -7194,6 +7217,7 @@ exports.nativeSupportTicketCreate = onCall(
     enabled: () => supportTicketCreateEnabled(process.env),
     getServerTimestamp: () => admin.firestore.FieldValue.serverTimestamp(),
   }),
+  [],
 );
 
 // Native Support ticket status changes are separately gated and default off.
@@ -7206,6 +7230,7 @@ exports.nativeSupportTicketStatus = onCall(
     enabled: () => supportTicketStatusEnabled(process.env),
     getServerTimestamp: () => admin.firestore.FieldValue.serverTimestamp(),
   }),
+  ['get'],
 );
 
 // Native Support ticket assignment is separately gated and default off.
@@ -7218,6 +7243,7 @@ exports.nativeSupportTicketAssignment = onCall(
     enabled: () => supportTicketAssignmentEnabled(process.env),
     getServerTimestamp: () => admin.firestore.FieldValue.serverTimestamp(),
   }),
+  ['get'],
 );
 
 // Native Support ticket resolution fields are separately gated and default off.
@@ -7230,6 +7256,7 @@ exports.nativeSupportTicketResolution = onCall(
     enabled: () => supportTicketResolutionEnabled(process.env),
     getServerTimestamp: () => admin.firestore.FieldValue.serverTimestamp(),
   }),
+  ['get'],
 );
 
 // Native materials stage. Writes require explicit server configuration.
@@ -7269,7 +7296,8 @@ exports.nativeMaterialOperations = onCall(
     mutationsEnabled: () => process.env.BOM_MATERIAL_MUTATIONS_ENABLED === 'true'
       && process.env.BOM_NATIVE_MATERIAL_MUTATIONS_ENABLED === 'true',
     getServerTimestamp: () => admin.firestore.FieldValue.serverTimestamp(),
-  })
+  }),
+  ['get'],
 );
 
 // Durable native PO recovery; no provider call is possible until all three gates are enabled.
@@ -7285,7 +7313,8 @@ exports.nativeProcurementOperations = onCall(
       db: admin.firestore(), bucket: admin.storage().bucket(), renderPdf: generatePOPDFHandler,
       createResend: () => new Resend(getResendApiKey()), buildEmail: buildPOEmailData,
     }),
-  })
+  }),
+  ['open'],
 );
 
 // Native project metadata, archive and membership controls; default-off write gates.
@@ -7297,7 +7326,8 @@ exports.nativeProjectOperations = onCall(
     supportProfileEnabled: () => supportProfileMutationsEnabled(process.env),
     getServerTimestamp: () => admin.firestore.FieldValue.serverTimestamp(),
     getDeleteField: () => admin.firestore.FieldValue.delete(),
-  })
+  }),
+  ['get', 'support_get'],
 );
 
 // Dedicated self-preference writes use the independent runtime cutover mode; GET, replay, and resolve remain available while paused.
@@ -7307,7 +7337,8 @@ exports.updateProjectMemberNotifications = onCall(
   createProjectMemberNotifications({
     db: admin.firestore(), auth: admin.auth(),
     getServerTimestamp: () => admin.firestore.FieldValue.serverTimestamp(),
-  })
+  }),
+  ['get'],
 );
 
 // Native receipt photos: protected reservation + verified finalization; off by default.
@@ -7320,7 +7351,8 @@ exports.nativeUploadOperations = onCall(
       && process.env.BOM_NATIVE_MATERIAL_MUTATIONS_ENABLED === 'true'
       && process.env.BOM_NATIVE_UPLOADS_ENABLED === 'true',
     getServerTimestamp: () => admin.firestore.FieldValue.serverTimestamp(),
-  })
+  }),
+  [],
 );
 
 // Native PO authoring: atomic numbering, draft edits and approval transitions; off by default.
@@ -7332,14 +7364,16 @@ exports.legacyPOCreation = onCall(
   createNativePOAuthoringOperations({
     db: admin.firestore(), auth: admin.auth(), enabled: true, legacyCreateOnly: true,
     getServerTimestamp: () => admin.firestore.FieldValue.serverTimestamp(),
-  })
+  }),
+  ['open'],
 );
 exports.nativePOAuthoringOperations = onCall(
   { region: 'us-central1', timeoutSeconds: 30, maxInstances: 5 },
   createNativePOAuthoringOperations({
     db: admin.firestore(), auth: admin.auth(), enabled: () => authoringEnabled(process.env),
     getServerTimestamp: () => admin.firestore.FieldValue.serverTimestamp(),
-  })
+  }),
+  ['open'],
 );
 
 // Native Billing Settings: original forms, versioned metadata and retained recovery; default off.
@@ -7350,7 +7384,8 @@ exports.nativeBillingEntityOperations = onCall(
     db: admin.firestore(), auth: admin.auth(), bucketName: admin.storage().bucket().name,
     enabled: () => process.env.BOM_NATIVE_BILLING_ENTITY_MUTATIONS_ENABLED === 'true',
     getServerTimestamp: () => admin.firestore.FieldValue.serverTimestamp(),
-  })
+  }),
+  ['get'],
 );
 
 // Durable PO approval notifications: private outbox and per-batch delivery jobs, default off.
@@ -7400,6 +7435,7 @@ exports.nativePOApprovalNotificationOperations = onCall(
     reconciliationEnabled:()=>process.env.BOM_NATIVE_PO_NOTIFICATION_RECONCILIATION_ENABLED === 'true',
     getServerTimestamp:()=>admin.firestore.FieldValue.serverTimestamp(),
   }),
+  ['status'],
 );
 
 // PO approval provider evidence: GET-only verification, default off; never sends email.
@@ -7413,6 +7449,7 @@ exports.nativePOApprovalNotificationReconciliation=onCall(
     getServerTimestamp:()=>admin.firestore.FieldValue.serverTimestamp(),
     lookup:createPOApprovalLookup({Resend,getApiKey:getResendApiKey}),
   }),
+  [],
 );
 
 // Native delivery schedule: original milestone/baseline/history actions, default off.
@@ -7420,6 +7457,7 @@ const {createNativeMilestoneOperations,milestoneMutationsEnabled}=require('./nat
 exports.nativeMilestoneOperations=onCall(
   {region:'us-central1',timeoutSeconds:60,maxInstances:5},
   createNativeMilestoneOperations({db:admin.firestore(),auth:admin.auth(),enabled:()=>milestoneMutationsEnabled(process.env),scopedReadsEnabled:()=>process.env.BOM_SCOPED_READS_ENABLED==='true',getServerTimestamp:()=>admin.firestore.FieldValue.serverTimestamp()}),
+  ['get'],
 );
 
 // Native project overheads: original cost entries and reimbursement transitions, default off.
@@ -7427,6 +7465,7 @@ const {createNativeOverheadOperations,overheadMutationsEnabled}=require('./nativ
 exports.nativeOverheadOperations=onCall(
   {region:'us-central1',timeoutSeconds:60,maxInstances:5},
   createNativeOverheadOperations({db:admin.firestore(),auth:admin.auth(),enabled:()=>overheadMutationsEnabled(process.env),requireReceiptProof:()=>process.env.BOM_NATIVE_EXPENSE_RECEIPTS_ENABLED==='true',getServerTimestamp:()=>admin.firestore.FieldValue.serverTimestamp()}),
+  ['get'],
 );
 
 // Durable expense approval notifications: original messages with private atomic jobs, default off.
@@ -7470,6 +7509,7 @@ const {createNativeExpenseReceiptOperations,expenseReceiptsEnabled}=require('./n
 exports.nativeExpenseReceiptOperations=onCall(
   {region:'us-central1',timeoutSeconds:60,maxInstances:5},
   createNativeExpenseReceiptOperations({db:admin.firestore(),auth:admin.auth(),bucket:admin.storage().bucket(),enabled:()=>expenseReceiptsEnabled(process.env),getServerTimestamp:()=>admin.firestore.FieldValue.serverTimestamp()}),
+  [],
 );
 
 // Native project documents: protected staging/finalization with private proof, default off.
@@ -7477,6 +7517,7 @@ const {createNativeProjectDocumentOperations,projectDocumentsEnabled}=require('.
 exports.nativeProjectDocumentOperations=onCall(
   {region:'us-central1',timeoutSeconds:60,maxInstances:5},
   createNativeProjectDocumentOperations({db:admin.firestore(),auth:admin.auth(),bucket:admin.storage().bucket(),enabled:()=>projectDocumentsEnabled(process.env),getServerTimestamp:()=>admin.firestore.FieldValue.serverTimestamp()}),
+  ['get', 'list_deleted'],
 );
 
 // Authorized original-screen reads. Provision a base64url 32-byte key before
