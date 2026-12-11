@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>BOM Tracker has moved to Pulse</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+  <style>
+    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #f9fafb; color: #111827; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+    main { max-width: 26rem; margin: 1rem; padding: 2rem; background: #fff; border: 1px solid #e5e7eb; border-radius: 12px; text-align: center; }
+    img { height: 48px; width: auto; }
+    h1 { font-size: 1.4rem; margin: 1.25rem 0 0.5rem; }
+    p { color: #4b5563; line-height: 1.5; }
+    a.button { display: inline-block; margin-top: 0.75rem; padding: 0.7rem 1.5rem; background: #2563eb; color: #fff; border-radius: 8px; text-decoration: none; font-weight: 600; }
+    small { display: block; margin-top: 1.25rem; color: #6b7280; }
+  </style>
+</head>
+<body>
+  <main>
+    <img src="/qualitas-logo.png" alt="Qualitas Technologies">
+    <h1>We've moved to Pulse</h1>
+    <p>The BOM Tracker now lives inside Pulse. Your projects and data are all there.</p>
+    <a class="button" id="go" href="https://eagle-eye.qualitastech.com/pulse/bom/projects">Open in Pulse</a>
+    <small>Please update your bookmarks.</small>
+  </main>
+  <script>
+    // Old and Pulse routes have the same shape, so keep the path, query and hash.
+    (function () {
+      var path = window.location.pathname;
+      if (!/^\/(project\/|projects$|kpi$|cost-analysis$|support$|settings$)/.test(path)) return;
+      document.getElementById('go').href =
+        'https://eagle-eye.qualitastech.com/pulse/bom' + path + window.location.search + window.location.hash;
+    })();
+  </script>
+</body>
+</html>
