@@ -2442,6 +2442,16 @@ Match the quote line items to BOM items. Flag any price or quantity mismatches.`
  */
 exports.triggerSpecSearch = onRequest(require('./legacySpecSearch.cjs').createLegacySpecSearch({
   db: admin.firestore(),
+  authenticatePulse: async request => {
+    const token = /^Bearer (\S+)$/.exec(request.get?.('Authorization') || '')?.[1];
+    if (!token) return null;
+    try {
+      const actor = await admin.auth().verifyIdToken(token, true);
+      return actor.bomPulseSession === true ? actor : null;
+    } catch {
+      return null;
+    }
+  },
   getServerTimestamp: () => admin.firestore.FieldValue.serverTimestamp(),
   fetch: (...args) => globalThis.fetch(...args),
   logger,
