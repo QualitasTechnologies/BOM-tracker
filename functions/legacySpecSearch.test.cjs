@@ -83,6 +83,7 @@ test('read-only standalone keeps authenticated Pulse spec searches available wit
     [{...actor, bomPulseSession: false}, [actor.uid], ['Parts'], 503],
     [actor, ['other-user'], ['Parts'], 403],
     [actor, [actor.uid], ['Other category'], 403],
+    [actor, [actor.uid], 'Parts', 403],
   ]) {
     const f = setup(undefined, undefined, session);
     f.docs.set('pulseRuntimeControl/cutover', {standaloneBomReadOnly: true});
@@ -90,4 +91,14 @@ test('read-only standalone keeps authenticated Pulse spec searches available wit
     assert.equal((await f.call()).status, expected);
     assert.equal(f.calls.length, expected === 200 ? 1 : 0);
   }
+});
+
+test('Pulse spec search refuses to save after project access changes during dispatch', async () => {
+  const actor = {uid: 'pulse-user', role: 'user', status: 'approved', bomPulseSession: true};
+  const f = setup(state => state.docs.set('projects/P', {memberIds: ['someone-else']}), undefined, actor);
+  f.docs.set('pulseRuntimeControl/cutover', {standaloneBomReadOnly: true});
+  f.docs.set('projects/P', {memberIds: [actor.uid], members: [{userId: actor.uid, categoryScope: ['Parts']}]});
+  assert.equal((await f.call()).status, 403);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.docs.get('projects/P/bom/data').categories[0].items[0].specificationUrl, undefined);
 });
