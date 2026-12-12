@@ -15,7 +15,8 @@ function authenticatedAtMs(value) {
 /**
  * Mints a Firebase custom token for an EXISTING, approved, enabled user whose
  * identity was asserted by Pulse over the dedicated SSO channel. Never creates
- * accounts, never adds claims, never touches Firestore. Pulse owns session expiry;
+ * accounts, never changes account claims, never touches Firestore. The Pulse marker is
+ * attached only to the minted session. Pulse owns session expiry;
  * the actor factory's token-revocation check still applies.
  */
 function createBomSsoBridgeHandler({ auth, getEnabled, getServiceKey, now = Date.now }) {
@@ -35,7 +36,7 @@ function createBomSsoBridgeHandler({ auth, getEnabled, getServiceKey, now = Date
       if (!Number.isFinite(authenticatedAt) || authenticatedAt > now() + MAX_FUTURE_SKEW_MS) throw fault('authentication_time_required', 401);
       if (actor.tenantId) throw fault('actor_forbidden', 403);
       let token;
-      try { token = await auth.createCustomToken(actor.uid); }
+      try { token = await auth.createCustomToken(actor.uid, { bomPulseSession: true }); }
       catch { throw fault('sso_token_unavailable', 503); }
       if (typeof token !== 'string' || !token.trim()) throw fault('sso_token_unavailable', 503);
       return res.status(200).json({ ok: true, token });

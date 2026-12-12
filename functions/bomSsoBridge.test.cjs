@@ -105,11 +105,11 @@ for (const bad of ['', '   ', null, 7]) test(`invalid minted token ${JSON.string
   assert.equal(r.res.statusCode, 503);
   assert.deepEqual(r.res.body, { error: 'sso_token_unavailable' });
 });
-test('success mints for existing UID only, no claims, no-store', async () => {
+test('success marks the Pulse session without changing the account role or status', async () => {
   const r = await run({});
   assert.equal(r.res.statusCode, 200);
   assert.deepEqual(r.res.body, { ok: true, token: 'minted-token' });
-  assert.deepEqual(r.calls.minted, [['uid-1']]);
+  assert.deepEqual(r.calls.minted, [['uid-1', { bomPulseSession: true }]]);
   assert.equal(r.res.headers['cache-control'], 'private, no-store');
   assert.ok(r.calls.lookups.includes('uid-1'));
 });

@@ -8,6 +8,15 @@ service firebase.storage {
       return request.auth != null;
     }
 
+    function bomClientCanWrite() {
+      return isAuthenticated()
+        && (request.auth.token.get('bomPulseSession', false) == true
+          || !firestore.exists(/databases/(default)/documents/pulseRuntimeControl/cutover)
+          || firestore.get(/databases/(default)/documents/pulseRuntimeControl/cutover)
+            .data.get('standaloneBomReadOnly', false) != true);
+    }
+
+
     // Helper function to check if file is a PDF
     function isPDF() {
       return request.resource.contentType == 'application/pdf';
@@ -22,28 +31,28 @@ service firebase.storage {
     match /quotations/{projectId}/{bomItemId}/{fileName} {
       // Allow authenticated users to upload PDFs for their projects
       allow read: if isAuthenticated();
-      allow write: if isAuthenticated()
+      allow write: if bomClientCanWrite()
                    && isPDF()
                    && isReasonableSize();
-      allow delete: if isAuthenticated();
+      allow delete: if bomClientCanWrite();
     }
 
     // Regular documents for BOM items (any file type)
     match /documents/{bomItemId}/{fileName} {
       // Allow authenticated users to upload documents
       allow read: if isAuthenticated();
-      allow write: if isAuthenticated()
+      allow write: if bomClientCanWrite()
                    && isReasonableSize();
-      allow delete: if isAuthenticated();
+      allow delete: if bomClientCanWrite();
     }
 
     // Project documents (vendor quotes, POs, customer POs)
     match /projects/{projectId}/documents/{docType}/{fileName} {
       // Allow authenticated users to upload project documents
       allow read: if isAuthenticated();
-      allow write: if isAuthenticated()
+      allow write: if bomClientCanWrite()
                    && isReasonableSize();
-      allow delete: if isAuthenticated();
+      allow delete: if bomClientCanWrite();
     }
 
     // Native project documents: exact extra segments never overlap the legacy
@@ -86,41 +95,41 @@ service firebase.storage {
     // Post-commissioning support documents (manuals, drawings, logs, quotes, RCA)
     match /projects/{projectId}/support/{scope}/{docType}/{fileName} {
       allow read: if isAuthenticated();
-      allow write: if isAuthenticated()
+      allow write: if bomClientCanWrite()
                    && isReasonableSize();
-      allow delete: if isAuthenticated();
+      allow delete: if bomClientCanWrite();
     }
 
     // Vendor logos
     match /vendor-logos/{fileName} {
       allow read: if isAuthenticated();
-      allow write: if isAuthenticated()
+      allow write: if bomClientCanWrite()
                    && isReasonableSize();
-      allow delete: if isAuthenticated();
+      allow delete: if bomClientCanWrite();
     }
 
     // Brand logos
     match /brand-logos/{fileName} {
       allow read: if isAuthenticated();
-      allow write: if isAuthenticated()
+      allow write: if bomClientCanWrite()
                    && isReasonableSize();
-      allow delete: if isAuthenticated();
+      allow delete: if bomClientCanWrite();
     }
 
     // Client logos
     match /client-logos/{fileName} {
       allow read: if isAuthenticated();
-      allow write: if isAuthenticated()
+      allow write: if bomClientCanWrite()
                    && isReasonableSize();
-      allow delete: if isAuthenticated();
+      allow delete: if bomClientCanWrite();
     }
 
     // Company logos (for PO generation)
     match /company-logos/{fileName} {
       allow read: if isAuthenticated();
-      allow write: if isAuthenticated()
+      allow write: if bomClientCanWrite()
                    && isReasonableSize();
-      allow delete: if isAuthenticated();
+      allow delete: if bomClientCanWrite();
     }
 
     // Received item photos (proof of delivery)
@@ -180,10 +189,10 @@ service firebase.storage {
     }
     match /projects/{projectId}/received-photos/{fileName} {
       allow read: if isAuthenticated();
-      allow write: if isAuthenticated()
+      allow write: if bomClientCanWrite()
                    && request.resource.contentType.matches('image/.*')
                    && isReasonableSize();
-      allow delete: if isAuthenticated();
+      allow delete: if bomClientCanWrite();
     }
 
     // Travel expense receipts (images or PDFs)
@@ -221,10 +230,10 @@ service firebase.storage {
     }
     match /projects/{projectId}/receipts/{fileName} {
       allow read: if isAuthenticated();
-      allow write: if isAuthenticated()
+      allow write: if bomClientCanWrite()
                    && (request.resource.contentType.matches('image/.*') || request.resource.contentType == 'application/pdf')
                    && isReasonableSize();
-      allow delete: if isAuthenticated();
+      allow delete: if bomClientCanWrite();
     }
 
     // Default: deny all other access
