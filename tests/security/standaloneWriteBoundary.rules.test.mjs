@@ -10,7 +10,7 @@ let env;
 
 before(async () => {
   env = await initializeTestEnvironment({
-    projectId: 'demo-bom-standalone-boundary',
+    projectId: 'demo-bom-native-security',
     firestore: {
       host: emulator.hostname,
       port: Number(emulator.port),
@@ -31,21 +31,21 @@ test('the same approved admin can read in both apps but write only from Pulse wh
   await env.withSecurityRulesDisabled(async context => {
     const db = context.firestore();
     await setDoc(doc(db, 'pulseRuntimeControl/cutover'), { standaloneBomReadOnly: true });
-    await setDoc(doc(db, 'projects/P'), { projectName: 'Project', status: 'Planning', memberIds: ['alice'] });
-    await setDoc(doc(db, 'projects/P/bom/data'), { categories: [] });
-    await setDoc(doc(db, 'projectDocuments/document'), { projectId: 'P', name: 'Original' });
-    await setDoc(doc(db, 'clients/client'), { company: 'Client' });
-    await setDoc(doc(db, 'vendors/vendor'), { name: 'Vendor' });
+    await setDoc(doc(db, 'projects/standaloneBoundary'), { projectName: 'Project', status: 'Planning', memberIds: ['alice'] });
+    await setDoc(doc(db, 'projects/standaloneBoundary/bom/data'), { categories: [] });
+    await setDoc(doc(db, 'projectDocuments/standaloneBoundary'), { projectId: 'standaloneBoundary', name: 'Original' });
+    await setDoc(doc(db, 'clients/standaloneBoundary'), { company: 'Client' });
+    await setDoc(doc(db, 'vendors/standaloneBoundary'), { name: 'Vendor' });
   });
 
   const standalone = actor(false);
   const pulse = actor(true);
   for (const [path, patch] of [
-    ['projects/P', { projectName: 'Updated' }],
-    ['projects/P/bom/data', { categories: [{ name: 'Parts', items: [] }] }],
-    ['projectDocuments/document', { name: 'Updated' }],
-    ['clients/client', { company: 'Updated' }],
-    ['vendors/vendor', { name: 'Updated' }],
+    ['projects/standaloneBoundary', { projectName: 'Updated' }],
+    ['projects/standaloneBoundary/bom/data', { categories: [{ name: 'Parts', items: [] }] }],
+    ['projectDocuments/standaloneBoundary', { name: 'Updated' }],
+    ['clients/standaloneBoundary', { company: 'Updated' }],
+    ['vendors/standaloneBoundary', { name: 'Updated' }],
   ]) {
     await assertSucceeds(getDoc(doc(standalone, path)));
     await assertFails(updateDoc(doc(standalone, path), patch));
@@ -54,13 +54,13 @@ test('the same approved admin can read in both apps but write only from Pulse wh
     for (const [field, value] of Object.entries(patch)) assert.deepEqual(saved.get(field), value);
   }
 
-  await assertFails(setDoc(doc(standalone, 'vendors/new'), { name: 'New' }));
-  await assertFails(deleteDoc(doc(standalone, 'vendors/vendor')));
-  await assertFails(updateDoc(doc(actor(true, 'user'), 'clients/client'), { company: 'Forbidden' }));
+  await assertFails(setDoc(doc(standalone, 'vendors/standaloneBoundaryNew'), { name: 'New' }));
+  await assertFails(deleteDoc(doc(standalone, 'vendors/standaloneBoundary')));
+  await assertFails(updateDoc(doc(actor(true, 'user'), 'clients/standaloneBoundary'), { company: 'Forbidden' }));
   await assertFails(updateDoc(doc(pulse, 'pulseRuntimeControl/cutover'), { standaloneBomReadOnly: false }));
 
   await env.withSecurityRulesDisabled(async context => {
-    await updateDoc(doc(context.firestore(), 'pulseRuntimeControl/cutover'), { standaloneBomReadOnly: false });
+    await deleteDoc(doc(context.firestore(), 'pulseRuntimeControl/cutover'));
   });
-  await assertSucceeds(updateDoc(doc(standalone, 'vendors/vendor'), { name: 'Restored' }));
+  await assertSucceeds(updateDoc(doc(standalone, 'vendors/standaloneBoundary'), { name: 'Restored' }));
 });

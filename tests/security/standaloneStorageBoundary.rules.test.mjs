@@ -2,7 +2,7 @@ import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';
-import { doc, setDoc } from 'firebase/firestore';
+import { deleteDoc, doc, setDoc } from 'firebase/firestore';
 import { deleteObject, getMetadata, ref, uploadBytes } from 'firebase/storage';
 
 function emulator(name) {
@@ -15,7 +15,7 @@ let env;
 
 before(async () => {
   env = await initializeTestEnvironment({
-    projectId: 'demo-bom-standalone-boundary',
+    projectId: 'demo-bom-native-security',
     firestore: {
       ...emulator('FIRESTORE_EMULATOR_HOST'),
       rules: await readFile(new URL('../../firestore.rules', import.meta.url), 'utf8'),
@@ -45,7 +45,7 @@ test('Pulse can replace client logos while standalone can only read, and rollbac
   await assertFails(upload(standalone));
   await assertFails(deleteObject(standalone));
 
-  await switchBoundary(false);
+  await env.withSecurityRulesDisabled(context => deleteDoc(doc(context.firestore(), 'pulseRuntimeControl/cutover')));
   await assertSucceeds(upload(standalone));
   await assertSucceeds(deleteObject(standalone));
 });
