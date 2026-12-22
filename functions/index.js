@@ -16,6 +16,7 @@ const {defineSecret} = require("firebase-functions/params");
 const admin = require("firebase-admin");
 const { Resend } = require("resend");
 const { createLegacyPoAccess } = require('./legacyPoAccess.cjs');
+const { buildCosting, sumExpenses, completionChange, istDate, isRealDate } = require('./projectCosting.cjs');
 const pdfParse = require("pdf-parse");
 const PDFDocument = require("pdfkit");
 const {
@@ -6888,10 +6889,11 @@ exports.listPulseProjects = onCall(
 // BOM is stored as a single doc at projects/{projectId}/bom/data with a
 // top-level `categories` array, each category having an `items` array.
 // Each item has `quantity` and `price`; cost = quantity * price.
-async function computeMaterialCost(projectId, from, to) {
+async function computeMaterialCost(projectId, from, to, completedOn = null) {
   const bomSnap = await admin.firestore().collection('projects').doc(projectId).collection('bom').doc('data').get();
   let cumulative = 0;
   let inRange = 0;
+  let after = 0;
   if (bomSnap.exists) {
     const categories = Array.isArray(bomSnap.data().categories) ? bomSnap.data().categories : [];
     for (const cat of categories) {
@@ -6904,34 +6906,22 @@ async function computeMaterialCost(projectId, from, to) {
         if (from && to && item.orderDate) {
           const d = String(item.orderDate).slice(0, 10);
           if (d >= from && d <= to) inRange += cost;
+          if (completedOn && d > completedOn) after += cost;
         }
       }
     }
   }
-  return { cumulative, inRange };
+  return { cumulative, inRange, after };
 }
 
-// Returns Map<email, hourlyRate>. Reads the engineerRates collection once
-// per invocation (small collection — one doc per engineer).
-async function loadEngineerRates() {
+// One doc per person: { email, name, hourlyRate, monthlyCosts: [{ from: 'YYYY-MM', amount }] }.
+async function loadEngineerPay() {
   const snap = await admin.firestore().collection('engineerRates').get();
-  const map = new Map();
-  for (const d of snap.docs) {
-    const data = d.data();
-    if (data.email && Number.isFinite(data.hourlyRate)) {
-      map.set(String(data.email).toLowerCase(), Number(data.hourlyRate));
-    }
-  }
-  return map;
+  return snap.docs.map((d) => d.data());
 }
 
-function resolveRate(email, projectFallback, ratesMap) {
-  const r = email ? ratesMap.get(String(email).toLowerCase()) : undefined;
-  if (Number.isFinite(r) && r > 0) return { rate: r, source: 'engineer' };
-  if (Number.isFinite(projectFallback) && projectFallback > 0) return { rate: projectFallback, source: 'project_fallback' };
-  return { rate: 0, source: 'none' };
-}
-
+// Engineering cost splits each person's monthly cost across the hours they
+// logged that month; see projectCosting.cjs for the rules.
 exports.getProjectCosts = onCall(
   { secrets: [pulseApiKey], region: 'us-central1', timeoutSeconds: 60 },
   async (request) => {
@@ -6940,121 +6930,146 @@ exports.getProjectCosts = onCall(
     const data = request.data || {};
     const weekStart = String(data.weekStart || '').trim();
     const weekEnd = String(data.weekEnd || '').trim();
-    const isoDate = /^\d{4}-\d{2}-\d{2}$/;
-    if (!isoDate.test(weekStart) || !isoDate.test(weekEnd)) {
+    if (!isRealDate(weekStart) || !isRealDate(weekEnd)) {
       throw new functions.https.HttpsError('invalid-argument', 'weekStart and weekEnd must be YYYY-MM-DD');
     }
 
-    const [projectsSnap, ratesMap] = await Promise.all([
-      admin.firestore().collection('projects').get(),
-      loadEngineerRates(),
+    const db = admin.firestore();
+    const [projectsSnap, completionsSnap, pay] = await Promise.all([
+      db.collection('projects').get(),
+      db.collection('projectCompletions').get(),
+      loadEngineerPay(),
     ]);
 
-    const results = [];
+    // A missing timesheet must not look like zero engineering cost.
+    let costing;
+    try {
+      costing = buildCosting(await callPulse('/api/people/time-allocation', pulseApiKey.value()), pay);
+    } catch (err) {
+      logger.error('Pulse timesheet fetch failed:', err);
+      throw new functions.https.HttpsError('unavailable', 'Could not load timesheet hours from Pulse');
+    }
 
-    for (const projectDoc of projectsSnap.docs) {
+    const completions = new Map(completionsSnap.docs.map((d) => [d.id, d.data().completedOn]));
+    const linkCounts = new Map();
+    for (const d of projectsSnap.docs) {
+      const id = Number(d.data().pulseProjectId) || null;
+      if (id && d.data().status !== 'Archived') linkCounts.set(id, (linkCounts.get(id) || 0) + 1);
+    }
+
+    const projects = await Promise.all(projectsSnap.docs.filter((d) => d.data().status !== 'Archived').map(async (projectDoc) => {
       const project = projectDoc.data();
       const projectId = projectDoc.id;
-      if (project.status === 'Archived') continue;
-
-      const projectFallbackRate = Number(project.costPerHour) || 0;
+      const projectRate = Number(project.costPerHour) || 0;
       const miscCost = Number(project.miscCost) || 0;
       const poValue = Number(project.poValue) || 0;
       const pulseProjectId = Number(project.pulseProjectId) || null;
+      const completed = project.status === 'Completed';
+      const completedOn = completed && isRealDate(completions.get(projectId)) ? completions.get(projectId) : null;
 
-      const material = await computeMaterialCost(projectId, weekStart, weekEnd);
+      const [material, overheadsSnap] = await Promise.all([
+        computeMaterialCost(projectId, weekStart, weekEnd, completedOn),
+        projectDoc.ref.collection('overheads').doc('data').get(),
+      ]);
+      const expenses = sumExpenses(overheadsSnap.data(), completedOn);
 
-      let hoursThisWeek = 0;
-      let hoursCumulative = 0;
-      let timeCostThisWeek = 0;
-      let timeCostCumulative = 0;
-      const byPersonMap = new Map(); // email -> aggregate row
-      let usingFallbackHours = false;
-      const warnings = [];
-
+      let time = { totals: { hoursThisWeek: 0, costThisWeek: 0, hours: 0, cost: 0, hourlyRateCost: 0, hoursAfter: 0, costAfter: 0 }, byPerson: [], warnings: [] };
       if (pulseProjectId) {
-        try {
-          const [weekJson, lifetimeJson] = await Promise.all([
-            callPulse(`/api/projects/${pulseProjectId}/hours-summary?from=${weekStart}&to=${weekEnd}`, pulseApiKey.value()),
-            callPulse(`/api/projects/${pulseProjectId}/hours-summary`, pulseApiKey.value()),
-          ]);
-
-          for (const p of weekJson.by_person || []) {
-            const { rate, source } = resolveRate(p.email, projectFallbackRate, ratesMap);
-            const cost = Number(p.hours) * rate;
-            hoursThisWeek += Number(p.hours);
-            timeCostThisWeek += cost;
-            const row = byPersonMap.get(p.email) || { email: p.email, name: p.name, hoursThisWeek: 0, hoursCumulative: 0, costThisWeek: 0, costCumulative: 0, rateUsed: rate, rateSource: source };
-            row.hoursThisWeek = Number(p.hours);
-            row.costThisWeek = cost;
-            byPersonMap.set(p.email, row);
-            if (source === 'none') warnings.push(`No rate set for ${p.email}`);
-          }
-
-          for (const p of lifetimeJson.by_person || []) {
-            const { rate, source } = resolveRate(p.email, projectFallbackRate, ratesMap);
-            const cost = Number(p.hours) * rate;
-            hoursCumulative += Number(p.hours);
-            timeCostCumulative += cost;
-            const row = byPersonMap.get(p.email) || { email: p.email, name: p.name, hoursThisWeek: 0, hoursCumulative: 0, costThisWeek: 0, costCumulative: 0, rateUsed: rate, rateSource: source };
-            row.hoursCumulative = Number(p.hours);
-            row.costCumulative = cost;
-            byPersonMap.set(p.email, row);
-          }
-        } catch (err) {
-          logger.error(`Pulse fetch failed for project ${projectId} (pulseProjectId=${pulseProjectId}):`, err);
-          warnings.push(`Pulse fetch failed: ${err.message}`);
-        }
+        time = costing.projectTime(pulseProjectId, { projectRate, weekStart, weekEnd, completedOn });
+        if (linkCounts.get(pulseProjectId) > 1) time.warnings.unshift('Another project is linked to the same Pulse project, so its time is counted in both');
       } else {
-        // Fallback: read existing engineers/weeks subcollection.
-        const engineersSnap = await admin.firestore().collection('projects').doc(projectId).collection('engineers').get();
+        // Not linked to Pulse: hours typed into the old engineers/weeks records.
+        const engineersSnap = await projectDoc.ref.collection('engineers').get();
         for (const eng of engineersSnap.docs) {
-          const e = eng.data();
-          const weeks = e.weeks || {};
-          let engHours = 0;
-          for (const wk of Object.values(weeks)) {
-            engHours += Number(wk.total) || 0;
-          }
-          hoursCumulative += engHours;
-          timeCostCumulative += engHours * projectFallbackRate;
+          for (const wk of Object.values(eng.data().weeks || {})) time.totals.hours += Number(wk.total) || 0;
         }
-        usingFallbackHours = true;
+        time.totals.cost = time.totals.hourlyRateCost = time.totals.hours * projectRate;
       }
 
-      const cumulativeTotal = material.cumulative + timeCostCumulative + miscCost;
-      const grossProfit = poValue - cumulativeTotal;
-      const profitMargin = poValue ? (grossProfit / poValue) * 100 : null;
-
-      results.push({
+      const { totals } = time;
+      const total = material.cumulative + totals.cost + miscCost + expenses.total;
+      const grossProfit = poValue - total;
+      return {
         projectId,
         projectName: project.projectName || projectId,
         status: project.status,
         pulseProjectId,
-        usingFallbackHours,
+        usingFallbackHours: !pulseProjectId,
         thisWeek: {
           materialCost: material.inRange,
-          timeHours: hoursThisWeek,
-          timeCost: timeCostThisWeek,
-          total: material.inRange + timeCostThisWeek,
+          timeHours: totals.hoursThisWeek,
+          timeCost: totals.costThisWeek,
+          total: material.inRange + totals.costThisWeek,
         },
         cumulative: {
           materialCost: material.cumulative,
-          timeHours: hoursCumulative,
-          timeCost: timeCostCumulative,
+          timeHours: totals.hours,
+          timeCost: totals.cost,
+          hourlyRateTimeCost: totals.hourlyRateCost,
           miscCost,
-          total: cumulativeTotal,
+          expenses: expenses.total,
+          total,
           poValue,
           grossProfit,
-          profitMargin,
+          profitMargin: poValue ? (grossProfit / poValue) * 100 : null,
         },
-        byPerson: Array.from(byPersonMap.values()).sort((a, b) => b.hoursCumulative - a.hoursCumulative),
-        warnings,
-      });
-    }
+        completedOn,
+        // null until a completion date is known. Old manual hours have no dates to split.
+        sinceCompletion: completedOn ? {
+          materialCost: material.after,
+          timeHours: totals.hoursAfter,
+          timeCost: totals.costAfter,
+          expenses: expenses.after,
+          total: material.after + totals.costAfter + expenses.after,
+        } : null,
+        byPerson: time.byPerson,
+        warnings: time.warnings,
+      };
+    }));
 
-    return { range: { from: weekStart, to: weekEnd }, projects: results };
+    return { range: { from: weekStart, to: weekEnd }, projects, allocation: costing.allocation(new Set(linkCounts.keys())) };
   }
 );
+
+// Completion dates live outside the project document so versioned project
+// writes and client rules are unaffected. Clients cannot read or write them.
+exports.recordProjectCompletion = onDocumentWritten(
+  { document: 'projects/{projectId}', region: 'us-central1', retry: true, maxInstances: 5, timeoutSeconds: 60 },
+  async (event) => {
+    const change = completionChange(event.data?.before?.data(), event.data?.after?.data());
+    if (!change) return;
+    const db = admin.firestore();
+    const ref = db.collection('projectCompletions').doc(event.params.projectId);
+    if (change === 'clear') { await ref.delete(); return; }
+    await db.runTransaction(async (tx) => {
+      if ((await tx.get(ref)).exists) return;
+      tx.set(ref, { completedOn: istDate(event.time), source: 'status', updatedAt: admin.firestore.FieldValue.serverTimestamp() });
+    });
+  }
+);
+
+exports.setProjectCompletionDate = onCall({ region: 'us-central1' }, async (request) => {
+  requireAdminContext(request);
+  const { projectId, completedOn } = request.data || {};
+  if (typeof projectId !== 'string' || !projectId || projectId.includes('/')) {
+    throw new functions.https.HttpsError('invalid-argument', 'projectId is required');
+  }
+  if (!isRealDate(completedOn) || completedOn > istDate(Date.now())) {
+    throw new functions.https.HttpsError('invalid-argument', 'Enter a completion date that is not in the future');
+  }
+  const db = admin.firestore();
+  await db.runTransaction(async (tx) => {
+    const project = await tx.get(db.collection('projects').doc(projectId));
+    if (project.data()?.status !== 'Completed') {
+      throw new functions.https.HttpsError('failed-precondition', 'Only a completed project can have a completion date');
+    }
+    tx.set(db.collection('projectCompletions').doc(projectId), {
+      completedOn, source: 'manual', updatedBy: request.auth.token.email || request.auth.uid,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+  });
+  return { projectId, completedOn };
+}, []);
 
 // Migration: backfill memberIds/members for all existing projects that lack them.
 // Adds all currently approved users to every un-migrated project.
