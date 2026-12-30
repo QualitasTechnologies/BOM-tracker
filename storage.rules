@@ -68,7 +68,7 @@ service firebase.storage {
         && (intent.document_type != 'customer-po' || request.auth.token.role == 'admin');
     }
     match /projects/{projectId}/documents/native/staging/{fileName} {
-      allow create: if fileName.matches('[a-f0-9]{64}[.]bin')
+      allow create: if resource == null && fileName.matches('[a-f0-9]{64}[.]bin')
         && firestore.exists(/databases/(default)/documents/pulseProjectDocumentUploadIntents/$(fileName))
         && projectDocumentMember(projectId, firestore.get(/databases/(default)/documents/pulseProjectDocumentUploadIntents/$(fileName)).data)
         && firestore.get(/databases/(default)/documents/pulseProjectDocumentUploadIntents/$(fileName)).data.actor_uid == request.auth.uid
@@ -169,7 +169,8 @@ service firebase.storage {
       // Storage rules cannot revalidate Firebase Auth revocation. Both callables do.
       // Admission-time check only; concurrent admitted creates can both finish.
       // Canonical bytes are published separately by the server below.
-      allow create: if fileName.matches('[a-f0-9]{64}[.]jpg')
+      allow create: if resource == null
+        && fileName.matches('[a-f0-9]{64}[.]jpg')
         && firestore.exists(/databases/(default)/documents/pulseNativeUploadIntents/$(fileName))
         && nativeUploadActor(firestore.get(/databases/(default)/documents/pulseNativeUploadIntents/$(fileName)).data, projectId, fileName)
         && firestore.get(/databases/(default)/documents/pulseNativeUploadIntents/$(fileName)).data.state == 'reserved'
@@ -204,7 +205,7 @@ service firebase.storage {
           || project.memberIds == null || (project.memberIds is list && request.auth.uid in project.memberIds));
     }
     match /projects/{projectId}/receipts/native/{fileName} {
-      allow create: if fileName.matches('[a-f0-9]{64}[.]bin')
+      allow create: if resource == null && fileName.matches('[a-f0-9]{64}[.]bin')
         && firestore.exists(/databases/(default)/documents/pulseExpenseReceiptIntents/$(fileName))
         && expenseReceiptMember(projectId)
         && firestore.get(/databases/(default)/documents/pulseExpenseReceiptIntents/$(fileName)).data.actor_uid == request.auth.uid
