@@ -284,7 +284,20 @@ test('review_visit: pending or legacy-missing -> approved/rejected; only status 
   for (const s of ['draft', 'approved', 'rejected', 'weird', null]) {
     fails({ kind: 'review_visit', record_id: 'v1', status: 'approved' }, 'invalid_visit_status', { travelVisits: [visitRow({ reimbursementStatus: s })], otherEntries: [] });
   }
-  for (const status of ['pending', 'draft', '', undefined, 'APPROVED']) fails({ kind: 'review_visit', record_id: 'v1', status });
+  for (const status of ['draft', '', undefined, 'APPROVED']) fails({ kind: 'review_visit', record_id: 'v1', status });
+});
+
+test('review_visit pending (Unapprove): reopens an approved or rejected visit without a notification', () => {
+  for (const s of ['approved', 'rejected']) {
+    const doc = deepFreeze({ travelVisits: [visitRow({ reimbursementStatus: s, totalCost: 999 })], otherEntries: [] });
+    const out = run({ kind: 'review_visit', record_id: 'v1', status: 'pending' }, doc);
+    assert.equal(out.overheads.travelVisits[0].reimbursementStatus, 'pending');
+    assert.equal(out.overheads.travelVisits[0].totalCost, 999);
+    assert.equal(out.notification, null);
+  }
+  for (const s of ['draft', 'pending', 'weird', null]) {
+    fails({ kind: 'review_visit', record_id: 'v1', status: 'pending' }, 'invalid_visit_status', { travelVisits: [visitRow({ reimbursementStatus: s })], otherEntries: [] });
+  }
 });
 
 test('delete_visit returns the raw original', () => {
