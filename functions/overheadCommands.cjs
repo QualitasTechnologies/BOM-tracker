@@ -85,7 +85,7 @@ function validateOverheadCommand(command) {
     case 'delete_entry': case 'delete_visit': case 'submit_visit': exact(command, ['kind', 'record_id']); id(); break;
     case 'review_visit':
       exact(command, ['kind', 'record_id', 'status']); id();
-      if (!['approved', 'rejected'].includes(command.status)) throw invalid();
+      if (!['approved', 'rejected', 'pending'].includes(command.status)) throw invalid();
       break;
     default: throw invalid();
   }
@@ -218,6 +218,12 @@ function applyOverheadCommand({ project, overheads, command, actor, now }) {
       return { overheads: output(replace(visit)), notification: { mode: 'submitted', visit }, result };
     }
     case 'review_visit': {
+      if (command.status === 'pending') {
+        // Unapprove: an admin reopens a reviewed visit so it can be edited again. No notification.
+        if (old.reimbursementStatus !== 'approved' && old.reimbursementStatus !== 'rejected') throw fault('invalid_visit_status', 409);
+        const visit = { ...old, reimbursementStatus: 'pending' };
+        return { overheads: output(replace(visit)), notification: null, result };
+      }
       // A legacy visit without a status is displayed as pending, so it is reviewable as pending.
       if (old.reimbursementStatus !== undefined && old.reimbursementStatus !== 'pending') throw fault('invalid_visit_status', 409);
       const visit = { ...old, reimbursementStatus: command.status };

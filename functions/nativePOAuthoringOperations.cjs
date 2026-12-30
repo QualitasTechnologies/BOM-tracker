@@ -2,6 +2,16 @@ const { createHash } = require('node:crypto');
 const { createFreeze } = require('./nativePoSerialization.cjs');
 const { currentNativeActor } = require('./nativeMaterialOperations.cjs');
 const { assertDocumentBudget, MAX_INPUT_BYTES } = require('./materialCommands.cjs');
+// A GSTIN starts with its registration state's two-digit code, so it wins over the hand-entered
+// state field, which may be blank or an abbreviation ("KA") while vendors store "29". Comparing the
+// raw fields charged IGST on Karnataka-to-Karnataka POs. Mirrors resolveStateCode in the BOM app.
+const gstStateCode = (stateCode, gstin) => {
+  const g = String(gstin || '').replace(/\s/g, '');
+  if (/^\d{2}/.test(g)) return g.slice(0, 2);
+  const raw = String(stateCode || '').trim();
+  if (/^\d{1,2}$/.test(raw)) return raw.padStart(2, '0');
+  return /^(ka|karnataka)$/i.test(raw) ? '29' : raw;
+};
 const { calculatePOTotals, generatePONumber, determineTaxType, getStateName, resolveCurrency, isForeignCurrency } = require('./poDomain.generated.cjs');
 const { createApprovalJob } = require('./poApprovalOutbox.cjs');
 const PO_FAULT = Symbol('po-authoring-fault');
@@ -211,7 +221,7 @@ function createNativePOAuthoringOperations({ db, auth, enabled = false, getServe
             if (!Number.isFinite(amount) || amount > Number.MAX_SAFE_INTEGER / 100) throw fault('invalid_po_create');
             return { ...item,slNo:index+1,amount,...(item.dueDate !== undefined ? {dueDate:date(item.dueDate)} : {}) };
           });
-          const currency = resolveCurrency(vendor.data().currency), taxType = isForeignCurrency(currency) ? 'none' : determineTaxType(billing.stateCode,input.vendorStateCode), taxPercentage = taxType === 'none' ? 0 : 18, totals = calculatePOTotals(items,taxType,taxPercentage,currency);
+          const currency = resolveCurrency(vendor.data().currency), taxType = isForeignCurrency(currency) ? 'none' : determineTaxType(gstStateCode(billing.stateCode,billing.gstin),gstStateCode(input.vendorStateCode,vendor.data().gstNo)), taxPercentage = taxType === 'none' ? 0 : 18, totals = calculatePOTotals(items,taxType,taxPercentage,currency);
           if (!Number.isFinite(totals.totalAmount) || totals.totalAmount > Number.MAX_SAFE_INTEGER / 100) throw fault('invalid_po_create');
           const created = now();
           const calendar = new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit'}).formatToParts(created);
