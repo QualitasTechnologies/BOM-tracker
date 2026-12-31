@@ -43,6 +43,23 @@ function costFromPulse(answer) {
   };
 }
 
+// Material of a BOM, in rupees: the same rule as the BOM and Cost Analysis pages in Pulse (itemUnitPriceINR in apps/bom/src/utils/fx.ts and getTotalBOMCost in projectFirestore.ts), so that both show one figure.
+// A foreign item uses the rate stored on it. A stored quantity of 0 is none, and a missing one is 1. inRange and after go by the day of the order.
+function sumMaterial(categories, { from, to, completedOn = null } = {}) {
+  const sums = { cumulative: 0, inRange: 0, after: 0 };
+  for (const item of (Array.isArray(categories) ? categories : []).flatMap(category => (Array.isArray(category?.items) ? category.items : []))) {
+    const price = money(item.price);
+    if (!(price > 0)) continue;
+    const isForeign = item.currency && item.currency !== 'INR' && typeof item.fxRate === 'number' && item.fxRate > 0;
+    const cost = (isForeign ? price * item.fxRate : price) * (item.quantity === 0 ? 0 : money(item.quantity || 1));
+    const ordered = item.orderDate ? String(item.orderDate).slice(0, 10) : null;
+    sums.cumulative += cost;
+    if (ordered && from && to && ordered >= from && ordered <= to) sums.inRange += cost;
+    if (ordered && completedOn && ordered > completedOn) sums.after += cost;
+  }
+  return sums;
+}
+
 // Approved travel plus every other overhead entry, matching the Running costs table.
 function sumExpenses(overheads, after = null) {
   let total = 0, afterTotal = 0;
@@ -67,4 +84,4 @@ function completionChange(before, after) {
   return after.status === 'Archived' ? null : 'clear';
 }
 
-module.exports = { costFromPulse, sumExpenses, completionChange, istDate, isRealDate };
+module.exports = { costFromPulse, sumMaterial, sumExpenses, completionChange, istDate, isRealDate };

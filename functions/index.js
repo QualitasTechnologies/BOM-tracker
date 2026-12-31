@@ -16,7 +16,7 @@ const {defineSecret} = require("firebase-functions/params");
 const admin = require("firebase-admin");
 const { Resend } = require("resend");
 const { createLegacyPoAccess } = require('./legacyPoAccess.cjs');
-const { costFromPulse, sumExpenses, completionChange, istDate, isRealDate } = require('./projectCosting.cjs');
+const { costFromPulse, sumMaterial, sumExpenses, completionChange, istDate, isRealDate } = require('./projectCosting.cjs');
 const pdfParse = require("pdf-parse");
 const PDFDocument = require("pdfkit");
 const {
@@ -6886,34 +6886,10 @@ exports.listPulseProjects = onCall(
   }
 );
 
-// Sum item.totalCost across a BOM, optionally only for items where
-// orderDate falls in [from, to] (both inclusive ISO YYYY-MM-DD strings).
-// BOM is stored as a single doc at projects/{projectId}/bom/data with a
-// top-level `categories` array, each category having an `items` array.
-// Each item has `quantity` and `price`; cost = quantity * price.
+// The BOM is one document, projects/{projectId}/bom/data, with its items in `categories`. The sum is in projectCosting.cjs.
 async function computeMaterialCost(projectId, from, to, completedOn = null) {
   const bomSnap = await admin.firestore().collection('projects').doc(projectId).collection('bom').doc('data').get();
-  let cumulative = 0;
-  let inRange = 0;
-  let after = 0;
-  if (bomSnap.exists) {
-    const categories = Array.isArray(bomSnap.data().categories) ? bomSnap.data().categories : [];
-    for (const cat of categories) {
-      const items = Array.isArray(cat.items) ? cat.items : [];
-      for (const item of items) {
-        const qty = Number(item.quantity) || 0;
-        const price = Number(item.price) || 0;
-        const cost = qty * price;
-        cumulative += cost;
-        if (from && to && item.orderDate) {
-          const d = String(item.orderDate).slice(0, 10);
-          if (d >= from && d <= to) inRange += cost;
-          if (completedOn && d > completedOn) after += cost;
-        }
-      }
-    }
-  }
-  return { cumulative, inRange, after };
+  return sumMaterial(bomSnap.data()?.categories, { from, to, completedOn });
 }
 
 // Engineering cost is worked out in Pulse, from the pay in People & Pay and the
