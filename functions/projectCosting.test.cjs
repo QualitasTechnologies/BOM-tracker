@@ -1,86 +1,36 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildCosting, sumExpenses, completionChange, istDate, isRealDate } = require('./projectCosting.cjs');
+const costing = require('./projectCosting.cjs');
+const { costFromPulse, sumExpenses, completionChange, istDate, isRealDate } = costing;
 
-const people = [{ id: 1, email: 'Anil@qualitastech.com', name: 'Anil' }, { id: 2, email: 'b@qualitastech.com', name: 'Bela' }, { id: 3, email: null, name: 'NoMail' }];
-const sheet = (entries, extra = {}) => ({ through: '2026-12-31', people, holidays: [], leave: [], entries: entries.map(([person_id, date, project_id, hours]) => ({ person_id, date, project_id, minutes: hours * 60 })), ...extra });
-const pay = (monthlyCosts, hourlyRate = 0) => [{ email: 'anil@qualitastech.com', name: 'Anil', hourlyRate, monthlyCosts }];
-const week = { weekStart: '2026-11-02', weekEnd: '2026-11-08' };
-const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-6, `${a} != ${b}`);
+const totals = { hoursThisWeek: 8, costThisWeek: 1000, hours: 24, cost: 3000, hoursAfter: 4, costAfter: 500 };
+const answer = (extra = {}) => ({ ok: true, overheads: 40, allocation: { months: [], lowLogging: [], missingMonthlyCost: [] },
+  projects: [{ id: 7, completedOn: null, totals: { ...totals, costAfter: 0, hoursAfter: 0 }, warnings: ['Low'] }, { id: 7, completedOn: '2026-11-30', totals, warnings: [] }], ...extra });
 
-test('splits the full salary by share of all hours, including internal time', () => {
-  const c = buildCosting(sheet([[1, '2026-11-02', 10, 60], [1, '2026-11-10', 20, 30], [1, '2026-11-12', null, 30]]), pay([{ from: '2026-01', amount: 100000 }], 500));
-  const a = c.projectTime(10, week).totals;
-  near(a.cost, 50000); near(a.costThisWeek, 50000); near(a.hourlyRateCost, 30000);
-  near(c.projectTime(20, week).totals.cost, 25000);
-  const nov = c.allocation(new Set([10])).months.find(m => m.month === '2026-11');
-  near(nov.salary, 100000); near(nov.linkedProjects, 50000); near(nov.otherProjects, 25000); near(nov.internal, 25000); near(nov.unallocated, 0);
+test('overheads go on top of the finished costs, and hours stay as they are', () => {
+  const read = costFromPulse(answer());
+  assert.deepEqual(read.projectTime(7, '2026-11-30').totals, { hoursThisWeek: 8, costThisWeek: 1400, hours: 24, cost: 4200, salaryCost: 3000, hoursAfter: 4, costAfter: 700 });
+  assert.deepEqual([read.projectTime(7).totals.costAfter, read.projectTime(7).warnings, read.overheads], [0, ['Low'], 40]);
 });
 
-test('a raise leaves earlier months alone', () => {
-  const c = buildCosting(sheet([[1, '2026-10-05', 10, 8], [1, '2026-11-05', 10, 8]]), pay([{ from: '2026-11', amount: 200 }, { from: '2026-01', amount: 100 }]));
-  near(c.projectTime(10, week).totals.cost, 300);
+test('other overheads change only the last step', () => {
+  const cost = overheads => costFromPulse(answer({ overheads })).projectTime(7).totals;
+  assert.deepEqual([cost(0).cost, cost(50).cost], [3000, 4500]);
+  assert.equal(cost(0).salaryCost, cost(50).salaryCost);
 });
 
-test('current month accrues only elapsed working days, honouring holidays', () => {
-  // December 2026: 23 weekdays, minus the 25th = 22; 1st to 11th = 9 elapsed.
-  const c = buildCosting(sheet([[1, '2026-12-02', 10, 8]], { through: '2026-12-11', holidays: ['2026-12-25'] }), pay([{ from: '2026-12', amount: 22000 }]));
-  near(c.projectTime(10, week).totals.cost, 9000);
+test('an answer with a gap is refused, and never read as zero', () => {
+  const broken = [null, {}, answer({ ok: false }), answer({ overheads: undefined }), answer({ overheads: null }), answer({ projects: undefined }), answer({ allocation: undefined }),
+    answer({ projects: [{ id: 7, totals: { ...totals, cost: null }, warnings: [] }] }), answer({ projects: [{ id: 7, warnings: [] }] })];
+  for (const bad of broken) assert.throws(() => costFromPulse(bad), /invalid project costs/);
+  assert.throws(() => costFromPulse(answer()).projectTime(8), /missing/);
 });
 
-test('months before the first monthly cost keep the hourly rate and are flagged', () => {
-  const c = buildCosting(sheet([[1, '2026-10-05', 10, 10], [1, '2026-11-05', 10, 10]]), pay([{ from: '2026-11', amount: 1000 }], 50));
-  const r = c.projectTime(10, week);
-  near(r.totals.cost, 1500);
-  assert.equal(r.byPerson[0].rateSource, 'mixed');
-  assert.ok(r.warnings.some(w => /still use the hourly rate/.test(w)));
-  assert.deepEqual(c.allocation(new Set()).missingMonthlyCost, ['Anil']);
-});
-
-test('project rate is the last fallback; no rate at all warns', () => {
-  const c = buildCosting(sheet([[2, '2026-11-05', 10, 10]]), []);
-  near(c.projectTime(10, { ...week, projectRate: 7 }).totals.cost, 70);
-  assert.match(c.projectTime(10, week).warnings[0], /No monthly cost or hourly rate/);
-});
-
-test('an explicit zero stops cost after someone leaves', () => {
-  const c = buildCosting(sheet([[1, '2026-11-05', 10, 10]]), pay([{ from: '2026-01', amount: 1000 }, { from: '2026-11', amount: 0 }], 50));
-  near(c.projectTime(10, week).totals.cost, 0);
-});
-
-test('a month with salary but no time is unallocated', () => {
-  const c = buildCosting(sheet([[1, '2026-10-05', 10, 10]], { through: '2026-11-30' }), pay([{ from: '2026-01', amount: 1000 }]));
-  const months = c.allocation(new Set([10])).months;
-  assert.deepEqual(months.map(m => m.month), ['2026-11', '2026-10'], 'months before tracking began are not reported');
-  near(months[0].unallocated, 1000);
-  for (const m of months) near(m.salary, m.linkedProjects + m.otherProjects + m.internal + m.unallocated);
-});
-
-test('flags low logging, allowing for leave but not work from home', () => {
-  // November 2026 has 21 weekdays (168h); 70% is 117.6h.
-  const pays = pay([{ from: '2026-11', amount: 1000 }]);
-  const flagged = (hours, leave = []) => buildCosting(sheet([[1, '2026-11-05', 10, hours]], { through: '2026-11-30', leave }), pays).allocation(new Set([10])).lowLogging.length;
-  assert.equal(flagged(117), 1); assert.equal(flagged(118), 0);
-  const leave = kind => [{ person_id: 1, start_date: '2026-11-02', end_date: '2026-11-13', kind }];
-  assert.equal(flagged(80, leave('leave')), 0);
-  assert.equal(flagged(80, leave('wfh')), 1);
-  assert.match(buildCosting(sheet([[1, '2026-11-05', 10, 40]]), pays).projectTime(10, week).warnings.join(), /Anil logged 40 of about 168 hours in 2026-11/);
-});
-
-test('counts time after the completion date, not on it', () => {
-  const c = buildCosting(sheet([[1, '2026-11-05', 10, 10], [1, '2026-11-06', 10, 30]]), pay([{ from: '2026-01', amount: 4000 }]));
-  const t = c.projectTime(10, { ...week, completedOn: '2026-11-05' }).totals;
-  near(t.hoursAfter, 30); near(t.costAfter, 3000);
-});
-
-test('time from people without an email is reported, not costed', () => {
-  const r = buildCosting(sheet([[3, '2026-11-05', 10, 10]]), []).projectTime(10, { ...week, projectRate: 5 });
-  near(r.totals.cost, 0); assert.match(r.warnings[0], /NoMail has no email/);
-});
-
-test('a malformed timesheet throws instead of costing zero', () => {
-  assert.throws(() => buildCosting({ ok: true }, []), /invalid timesheet/);
+test('there is no second calculation and no pay here', () => {
+  assert.equal(costing.buildCosting, undefined);
+  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, 'index.js'), 'utf8');
+  assert.doesNotMatch(source, /engineerRates|monthlyCosts|time-allocation/);
 });
 
 test('expenses count approved travel and other entries, split at completion', () => {

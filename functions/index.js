@@ -16,7 +16,7 @@ const {defineSecret} = require("firebase-functions/params");
 const admin = require("firebase-admin");
 const { Resend } = require("resend");
 const { createLegacyPoAccess } = require('./legacyPoAccess.cjs');
-const { buildCosting, sumExpenses, completionChange, istDate, isRealDate } = require('./projectCosting.cjs');
+const { costFromPulse, sumExpenses, completionChange, istDate, isRealDate } = require('./projectCosting.cjs');
 const pdfParse = require("pdf-parse");
 const PDFDocument = require("pdfkit");
 const {
@@ -81,6 +81,8 @@ const openaiApiKeySecret = defineSecret('OPENAI_API_KEY');
 const geminiApiKeySecret = defineSecret('GEMINI_API_KEY');
 const resendApiKey = defineSecret('RESEND_API_KEY');
 const pulseApiKey = defineSecret('PULSE_API_KEY');
+// Only for project costs: the same value is PROJECT_COSTS_KEY on the Pulse server.
+const projectCostsKey = defineSecret('PROJECT_COSTS_KEY');
 const fathomWebhookSecret = defineSecret('FATHOM_WEBHOOK_SECRET');
 const googleOAuthClientId = defineSecret('GOOGLE_OAUTH_CLIENT_ID');
 const googleOAuthClientSecret = defineSecret('GOOGLE_OAUTH_CLIENT_SECRET');
@@ -6914,16 +6916,20 @@ async function computeMaterialCost(projectId, from, to, completedOn = null) {
   return { cumulative, inRange, after };
 }
 
-// One doc per person: { email, name, hourlyRate, monthlyCosts: [{ from: 'YYYY-MM', amount }] }.
-async function loadEngineerPay() {
-  const snap = await admin.firestore().collection('engineerRates').get();
-  return snap.docs.map((d) => d.data());
+// Engineering cost is worked out in Pulse, from the pay in People & Pay and the
+// time people logged. Only the result is sent. See projectCosting.cjs.
+async function fetchTimeCosts(input) {
+  const res = await fetch(`${PULSE_BASE_URL}/api/project-costing`, {
+    method: 'POST',
+    headers: { 'X-API-Key': pulseApiKey.value(), 'X-Project-Costs-Key': projectCostsKey.value(), 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw new Error(`Pulse project costing failed: ${res.status}`);
+  return costFromPulse(await res.json());
 }
 
-// Engineering cost splits each person's monthly cost across the hours they
-// logged that month; see projectCosting.cjs for the rules.
 exports.getProjectCosts = onCall(
-  { secrets: [pulseApiKey], region: 'us-central1', timeoutSeconds: 60 },
+  { secrets: [pulseApiKey, projectCostsKey], region: 'us-central1', timeoutSeconds: 60 },
   async (request) => {
     requireAdminContext(request);
 
@@ -6935,26 +6941,29 @@ exports.getProjectCosts = onCall(
     }
 
     const db = admin.firestore();
-    const [projectsSnap, completionsSnap, pay] = await Promise.all([
+    const [projectsSnap, completionsSnap] = await Promise.all([
       db.collection('projects').get(),
       db.collection('projectCompletions').get(),
-      loadEngineerPay(),
     ]);
 
-    // A missing timesheet must not look like zero engineering cost.
-    let costing;
-    try {
-      costing = buildCosting(await callPulse('/api/people/time-allocation', pulseApiKey.value()), pay);
-    } catch (err) {
-      logger.error('Pulse timesheet fetch failed:', err);
-      throw new functions.https.HttpsError('unavailable', 'Could not load timesheet hours from Pulse');
-    }
-
     const completions = new Map(completionsSnap.docs.map((d) => [d.id, d.data().completedOn]));
+    const completedOnOf = (d) => (d.data().status === 'Completed' && isRealDate(completions.get(d.id)) ? completions.get(d.id) : null);
     const linkCounts = new Map();
+    const asked = [];
     for (const d of projectsSnap.docs) {
       const id = Number(d.data().pulseProjectId) || null;
-      if (id && d.data().status !== 'Archived') linkCounts.set(id, (linkCounts.get(id) || 0) + 1);
+      if (!id || d.data().status === 'Archived') continue;
+      linkCounts.set(id, (linkCounts.get(id) || 0) + 1);
+      asked.push({ id, completedOn: completedOnOf(d) });
+    }
+
+    // A missing answer must not look like zero engineering cost.
+    let costing;
+    try {
+      costing = await fetchTimeCosts({ weekStart, weekEnd, projects: asked });
+    } catch (err) {
+      logger.error('Pulse project costs fetch failed:', err);
+      throw new functions.https.HttpsError('unavailable', 'Could not load engineering costs from Pulse');
     }
 
     const projects = await Promise.all(projectsSnap.docs.filter((d) => d.data().status !== 'Archived').map(async (projectDoc) => {
@@ -6964,8 +6973,7 @@ exports.getProjectCosts = onCall(
       const miscCost = Number(project.miscCost) || 0;
       const poValue = Number(project.poValue) || 0;
       const pulseProjectId = Number(project.pulseProjectId) || null;
-      const completed = project.status === 'Completed';
-      const completedOn = completed && isRealDate(completions.get(projectId)) ? completions.get(projectId) : null;
+      const completedOn = completedOnOf(projectDoc);
 
       const [material, overheadsSnap] = await Promise.all([
         computeMaterialCost(projectId, weekStart, weekEnd, completedOn),
@@ -6973,9 +6981,9 @@ exports.getProjectCosts = onCall(
       ]);
       const expenses = sumExpenses(overheadsSnap.data(), completedOn);
 
-      let time = { totals: { hoursThisWeek: 0, costThisWeek: 0, hours: 0, cost: 0, hourlyRateCost: 0, hoursAfter: 0, costAfter: 0 }, byPerson: [], warnings: [] };
+      let time = costing.none();
       if (pulseProjectId) {
-        time = costing.projectTime(pulseProjectId, { projectRate, weekStart, weekEnd, completedOn });
+        time = costing.projectTime(pulseProjectId, completedOn);
         if (linkCounts.get(pulseProjectId) > 1) time.warnings.unshift('Another project is linked to the same Pulse project, so its time is counted in both');
       } else {
         // Not linked to Pulse: hours typed into the old engineers/weeks records.
@@ -6983,7 +6991,8 @@ exports.getProjectCosts = onCall(
         for (const eng of engineersSnap.docs) {
           for (const wk of Object.values(eng.data().weeks || {})) time.totals.hours += Number(wk.total) || 0;
         }
-        time.totals.cost = time.totals.hourlyRateCost = time.totals.hours * projectRate;
+        // The rate typed on the project is a full rate, so no overheads go on top.
+        time.totals.cost = time.totals.salaryCost = time.totals.hours * projectRate;
       }
 
       const { totals } = time;
@@ -7005,7 +7014,9 @@ exports.getProjectCosts = onCall(
           materialCost: material.cumulative,
           timeHours: totals.hours,
           timeCost: totals.cost,
-          hourlyRateTimeCost: totals.hourlyRateCost,
+          // timeCost is these two together.
+          salaryCost: totals.salaryCost,
+          overheadCost: totals.cost - totals.salaryCost,
           miscCost,
           expenses: expenses.total,
           total,
@@ -7022,12 +7033,12 @@ exports.getProjectCosts = onCall(
           expenses: expenses.after,
           total: material.after + totals.costAfter + expenses.after,
         } : null,
-        byPerson: time.byPerson,
+        byPerson: [],
         warnings: time.warnings,
       };
     }));
 
-    return { range: { from: weekStart, to: weekEnd }, projects, allocation: costing.allocation(new Set(linkCounts.keys())) };
+    return { range: { from: weekStart, to: weekEnd }, projects, overheads: costing.overheads, allocation: costing.allocation };
   }
 );
 
