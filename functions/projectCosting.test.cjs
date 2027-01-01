@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const costing = require('./projectCosting.cjs');
-const { costFromPulse, sumExpenses, completionChange, istDate, isRealDate } = costing;
+const { costFromPulse, sumMaterial, sumExpenses, completionChange, istDate, isRealDate } = costing;
 
 const totals = { hoursThisWeek: 8, costThisWeek: 1000, hours: 24, cost: 3000, hoursAfter: 4, costAfter: 500 };
 const answer = (extra = {}) => ({ ok: true, overheads: 40, allocation: { months: [], lowLogging: [], missingMonthlyCost: [] },
@@ -31,6 +31,24 @@ test('there is no second calculation and no pay here', () => {
   assert.equal(costing.buildCosting, undefined);
   const source = require('node:fs').readFileSync(require('node:path').join(__dirname, 'index.js'), 'utf8');
   assert.doesNotMatch(source, /engineerRates|monthlyCosts|time-allocation/);
+});
+
+test('material follows the rule of the BOM page', () => {
+  const total = (...items) => sumMaterial([{ items }]).cumulative;
+  // Foreign items at the rate stored on them, and rupees when there is no rate.
+  assert.equal(total({ price: 100, currency: 'USD', fxRate: 85, quantity: 10 }), 85000);
+  assert.equal(total({ price: 100, currency: 'INR', fxRate: 85, quantity: 10 }, { price: 100, currency: 'USD', quantity: 1 }, { price: 100, currency: 'USD', fxRate: 0, quantity: 1 }), 1200);
+  // A stored quantity of 0 is none, and a missing one is 1.
+  assert.equal(total({ price: 100, quantity: 0 }), 0);
+  assert.equal(total({ price: 100 }, { price: 100, quantity: null }), 200);
+  assert.equal(total({ price: -100, quantity: 2 }, { quantity: 2 }, { price: null, quantity: 2 }), 0);
+  assert.deepEqual([sumMaterial(undefined), sumMaterial([{}, { items: null }])], [{ cumulative: 0, inRange: 0, after: 0 }, { cumulative: 0, inRange: 0, after: 0 }]);
+});
+
+test('material is split by the date of the order', () => {
+  const items = [{ price: 1, currency: 'EUR', fxRate: 90, orderDate: '2026-11-02T10:00:00Z' }, { price: 10, orderDate: '2026-11-08' }, { price: 100, orderDate: '2026-11-09' }, { price: 1000 }];
+  assert.deepEqual(sumMaterial([{ items }], { from: '2026-11-02', to: '2026-11-08', completedOn: '2026-11-05' }), { cumulative: 1200, inRange: 100, after: 110 });
+  assert.deepEqual(sumMaterial([{ items }], { from: '2026-11-02', to: '2026-11-08' }).after, 0);
 });
 
 test('expenses count approved travel and other entries, split at completion', () => {
